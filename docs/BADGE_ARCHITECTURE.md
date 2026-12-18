@@ -19,12 +19,19 @@
 │                      API LAYER (Next.js)                          │
 │                                                                   │
 │  ┌────────────────────────────────────────────────────────────┐  │
-│  │           /api/routes-d/reputation/                        │  │
+│  │              CANONICAL BADGE ROUTES (app/api)               │  │
 │  │                                                            │  │
-│  │  🔒 GET  /badges          → Get all badges + eligibility  │  │
-│  │  🔒 POST /badges          → Claim a badge                 │  │
-│  │  🌐 GET  /badges/verify   → Public verification          │  │
-│  │  🌐 GET  /profile/:userId → Public badge profile         │  │
+│  │  🔓 GET  /api/badges                 → List active badges  │  │
+│  │       (?unearned=true filters to unearned; optional auth)  │  │
+│  │  🔒 POST /api/badges/award           → Evaluate criteria   │  │
+│  │       and record newly earned UserBadge rows (self/admin/  │  │
+│  │       BADGE_SYSTEM_SECRET; idempotent via unique pair)     │  │
+│  │  🔒 DEL  /api/badges/[badgeId]/revoke → Revoke a held      │  │
+│  │       badge (admin or system secret only)                  │  │
+│  │  🔓 GET  /api/users/[id]/badges      → A user's badges     │  │
+│  │       (self/admin, or public when profile is public)       │  │
+│  │  🔒 GET  /api/admin/badges/revocations → Revocation audit  │  │
+│  │       (admin only; ?userId / ?badgeId filters)             │  │
 │  └────────────────────────────────────────────────────────────┘  │
 │                                                                   │
 │                            ↓                                      │
@@ -33,14 +40,18 @@
 │  │                   BUSINESS LOGIC                           │  │
 │  │                                                            │  │
 │  │  lib/badges.ts:                                           │  │
-│  │  • checkBadgeEligibility()  → Evaluate criteria          │  │
-│  │  • getUserBadgeStatus()     → Get user's badges          │  │
-│  │  • seedPredefinedBadges()   → Initialize system          │  │
+│  │  • parseBadgeCriteria()     → Validate criteriaJson       │  │
+│  │  • meetsBadgeCriteria()     → Evaluate criteria           │  │
+│  │  • loadBadgeSignals()       → Revenue/invoice/dispute     │  │
+│  │                              stats via lib/trust-score    │  │
 │  │                                                            │  │
-│  │  lib/stellar.ts:                                          │  │
-│  │  • issueSoulboundBadge()    → Mint on Stellar           │  │
-│  │  • configureBadgeIssuer()   → Setup issuer               │  │
-│  │  • hasBadge()               → Verify ownership           │  │
+│  │  app/api/_lib/badge-auth.ts:                              │  │
+│  │  • resolveBadgeActor()      → user/admin/system actor     │  │
+│  │                                                            │  │
+│  │  lib/stellar.ts (capability, NOT wired to badge routes):  │  │
+│  │  • soulbound trustline + issue helpers exist for a future │  │
+│  │    on-chain issuance flow; award currently records DB     │  │
+│  │    rows only                                               │  │
 │  └────────────────────────────────────────────────────────────┘  │
 └───────────────────────────┬──────────────────┬────────────────────┘
                             │                  │
@@ -85,34 +96,33 @@
      │ ✅ Eligible
      ▼
 ┌─────────────────────────────────────┐
-│ 4️⃣  Wallet Verification             │
-│    • User has wallet?               │
-│    • Wallet address valid?          │
+│ 4️⃣  Per-Badge Evaluation            │
+│    • parseBadgeCriteria(criteriaJson)│
+│    • loadBadgeSignals(userId)        │
+│    • meetsBadgeCriteria()            │
 └────┬────────────────────────────────┘
-     │ ✅ Has Wallet
+     │ ✅ Newly earned badges found
      ▼
 ┌─────────────────────────────────────┐
-│ 5️⃣  Stellar Soulbound Minting       │
-│    • Create trustline (limit: 1)   │
-│    • Send 1 badge token             │
-│    • Record transaction hash        │
-└────┬────────────────────────────────┘
-     │ ✅ Minted
-     ▼
-┌─────────────────────────────────────┐
-│ 6️⃣  Database Recording              │
-│    • Create UserBadge record        │
-│    • Store stellar TX hash          │
-│    • Mark as issued                 │
+│ 5️⃣  Idempotent Insert               │
+│    • INSERT UserBadge               │
+│    • ON CONFLICT (userId,badgeId)   │
+│      DO NOTHING — retries safe      │
+│    • Only newly inserted rows       │
+│      are returned                   │
 └────┬────────────────────────────────┘
      │ ✅ Recorded
      ▼
 ┌─────────────────────────────────────┐
-│ 7️⃣  Response to User                │
-│    • Return badge details           │
-│    • Include TX hash                │
-│    • Provide explorer link          │
+│ 6️⃣  Response to User                │
+│    • Return awarded badge list      │
+│    • Empty list = nothing new       │
+│      (already held / not eligible)  │
 └─────────────────────────────────────┘
+
+  NOTE: on-chain soulbound minting (lib/stellar.ts trustline + issue
+  helpers) is implemented as a capability but is NOT invoked by any badge
+  route today — UserBadge.stellarTxHash stays null until that flow ships.
 ```
 
 ## 🎯 Eligibility Evaluation Flow
@@ -228,95 +238,71 @@
 └────────────────────────┘
 ```
 
-## 🌐 Public Verification Flow
+## 🔍 Read & Audit Flows (replaces the old "public verification" section)
+
+There is **no** `/api/badges/verify` or `/api/routes-d/reputation/*` route.
+Badge reads happen through:
 
 ```
 ┌────────────────────────┐
-│  External Website      │
-│  (LinkedIn, Portfolio) │
+│  GET /api/badges       │
+│  • ?unearned=true      │
+│  • optional auth →     │
+│    filters out held    │
 └───────────┬────────────┘
-            │
-            │ Embed verification URL
-            │ ?userId=xxx&badgeId=yyy
             ▼
 ┌──────────────────────────────────┐
-│  GET /badges/verify              │
-│  (No authentication required)    │
+│  GET /api/users/[id]/badges      │
+│  • self / admin / system always  │
+│  • other users only when         │
+│    publicVisibility is enabled   │
+│  • merges UserBadge + revocation │
+│    context                       │
 └───────────┬──────────────────────┘
-            │
             ▼
 ┌──────────────────────────────────┐
-│  1. Query UserBadge in DB        │
-└───────────┬──────────────────────┘
-            │ Found
-            ▼
-┌──────────────────────────────────┐
-│  2. Get user's wallet address    │
-└───────────┬──────────────────────┘
-            │
-            ▼
-┌──────────────────────────────────┐
-│  3. Check Stellar blockchain     │
-│     hasBadge(wallet, assetCode)  │
-└───────────┬──────────────────────┘
-            │
-            ▼
-┌──────────────────────────────────┐
-│  4. Return verification result   │
-│     • verified: true/false       │
-│     • badge details              │
-│     • user info                  │
-│     • stellar TX hash            │
-│     • explorer link              │
+│  GET /api/admin/badges/          │
+│      revocations                 │
+│  • admin only                    │
+│  • ?userId / ?badgeId filters    │
+│  • audit trail of every revoke   │
 └──────────────────────────────────┘
 ```
+
+Revocation (`DELETE /api/badges/[badgeId]/revoke`) deletes the `UserBadge`
+row and writes a `UserBadgeRevocation` snapshot (badge definition, trigger,
+reason, admin actor) in one transaction, freeing the `(userId, badgeId)` slot
+so the badge can be re-earned.
 
 ## 🔄 System Initialization
 
 ```
 ┌─────────────────────┐
-│  setup-badges.sh    │
-│  (or manual steps)  │
+│  prisma migrate     │
+│  deploy             │
 └──────────┬──────────┘
-           │
+           │  creates BadgeDefinition, UserBadge,
+           │  UserBadgeRevocation tables + indexes
            ▼
 ┌─────────────────────────────────────┐
-│ 1. npx prisma generate              │
-│    → Generate Prisma client         │
+│  Seed BadgeDefinition rows          │
+│  • criteriaJson per BADGE_SETUP.md  │
+│  • NOTE: scripts/init-badges.ts is  │
+│    referenced by BADGE_SETUP.md but │
+│    does not exist yet — seeding is  │
+│    currently a manual/ops step      │
 └──────────┬──────────────────────────┘
-           │
            ▼
 ┌─────────────────────────────────────┐
-│ 2. npx prisma migrate dev           │
-│    → Create BadgeDefinition         │
-│    → Create UserBadge               │
-│    → Add indexes                    │
+│  (Optional, not wired)              │
+│  Configure BADGE_ISSUER_KEY +       │
+│  fund issuer account for the future │
+│  on-chain soulbound flow            │
 └──────────┬──────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────┐
-│ 3. Generate Stellar keypair         │
-│    → Public key = issuer address    │
-│    → Secret key = BADGE_ISSUER_KEY  │
-└──────────┬──────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────┐
-│ 4. Fund issuer account              │
-│    → Send XLM for transaction fees  │
-└──────────┬──────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────┐
-│ 5. npx tsx scripts/init-badges.ts   │
-│    → Seed 5 predefined badges       │
-│    → Configure issuer flags         │
-└──────────┬──────────────────────────┘
-           │
            ▼
 ┌─────────────────────────────────────┐
 │ ✅ System Ready                     │
-│    Users can now claim badges!      │
+│    POST /api/badges/award works     │
 └─────────────────────────────────────┘
 ```
 
@@ -419,11 +405,11 @@
 ```
 Operation                    | Expected Time | Optimization
 ─────────────────────────────|──────────────|─────────────────
-GET /badges (list)           | < 500ms      | Index on userId
-POST /badges (claim)         | 3-8s         | Stellar network
-Eligibility calculation      | < 200ms      | DB query optimization
-Public verification          | < 300ms      | Cache badge definitions
-Stellar block confirmation   | 5-10s        | Network dependent
+GET /api/badges              | < 500ms      | isActive index
+POST /api/badges/award       | < 1s         | 3 aggregate queries + inserts
+GET /api/users/[id]/badges   | < 300ms      | userId index
+Revocation audit list        | < 300ms      | admin-only, filtered
+Stellar block confirmation   | n/a          | on-chain flow not wired
 ```
 
 ---
@@ -436,9 +422,9 @@ Stellar block confirmation   | 5-10s        | Network dependent
 └──────┬───────┘
        │
        ├────────────► Stellar Network
-       │              • Badge minting
-       │              • On-chain storage
-       │              • Transaction verification
+       │              • (reserved) soulbound badge
+       │                issuance — lib helpers exist,
+       │                no route calls them yet
        │
        ├────────────► PostgreSQL
        │              • User data
@@ -458,4 +444,4 @@ Stellar block confirmation   | 5-10s        | Network dependent
 
 **Visual Architecture Guide**
 *On-Chain Badge System for LancePay*
-*Last Updated: January 27, 2026*
+*Last Updated: regenerated from app/api/badges, app/api/users/[id]/badges, app/api/admin/badges and lib/badges.ts*

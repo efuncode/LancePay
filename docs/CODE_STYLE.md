@@ -199,6 +199,22 @@ export async function POST(req) {
 }
 ```
 
+### 9a. Money path: handlers delegate, services decide
+The 40-line route rule assumes handlers are thin. Routes that **move money**
+(payments, withdrawals, payouts, refunds, manual payments) are held to a
+stricter contract instead of the line limit:
+
+- The route handler only parses input, authenticates/authorizes, and calls a
+  `lib/` service function. Ledger writes, balance checks, provider calls and
+  audit events live in the service — see `lib/withdrawal-ledger.ts` for the
+  pattern.
+- All balance mutations and their audit rows commit in **one**
+  `prisma.$transaction`. Never read-then-write across separate awaits.
+- POSTs that move money must be idempotent (shared `lib/idempotency.ts`
+  helper or an equivalent unique-key guard).
+- Known exception: `app/api/withdrawals/route.ts` predates this rule and is
+  tracked for refactoring — treat it as debt, not a template.
+
 ### 10. State: Use what you need
 ```tsx
 // ❌ No - state management library for 3 values

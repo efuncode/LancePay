@@ -228,7 +228,11 @@ export function buildOpenApiSpec(version = '2026-10-18'): Record<string, unknown
         'Canonical OpenAPI 3.1 specification for LancePay developer platform, SDKs, and payment services. ' +
         'Rate-limited endpoints return 429 with X-RateLimit-Limit, X-RateLimit-Remaining, ' +
         'X-RateLimit-Reset (epoch seconds), X-RateLimit-Policy and Retry-After headers; ' +
-        'the same headers are also sent on successful responses.',
+        'the same headers are also sent on successful responses. ' +
+        'Error responses carry a machine-readable `code`; the full catalogue ' +
+        'of codes, meanings and client remedies is published at ' +
+        'https://github.com/davedumto/LancePay/blob/main/docs/ERROR_CODES.md ' +
+        '(source of truth: lib/error-codes.ts).',
       contact: {
         name: 'LancePay Support',
         url: 'https://lancepay.com/support',
@@ -245,6 +249,11 @@ export function buildOpenApiSpec(version = '2026-10-18'): Record<string, unknown
       },
     ],
     paths,
+    'x-error-codes': {
+      description: 'Catalogue of machine-readable error codes',
+      documentation: 'docs/ERROR_CODES.md',
+      source: 'lib/error-codes.ts',
+    },
     components: {
       securitySchemes: {
         bearerAuth: {

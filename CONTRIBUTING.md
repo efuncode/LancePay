@@ -48,8 +48,30 @@ git checkout -b refactor-payment-flow
 - Write clean, readable code following our [Code Style Guide](./docs/CODE_STYLE.md)
 - Keep components under 50 lines when possible
 - Keep API routes under 40 lines when possible
+- **Money-moving code is different** — see "Money path rules" below; the
+  line-count guidance does not apply to routes that move funds
 - Avoid unnecessary abstractions — less code = less bugs
 - Test your changes locally
+
+#### Money path rules
+
+Any change that moves money (payments, withdrawals, payouts, refunds,
+idempotency-protected POSTs) must follow these rules — they exist because a
+bug here loses real funds:
+
+- Business logic lives in `lib/` service functions, not in the route handler.
+  Route handlers only parse the request, authorize the caller, and delegate.
+- Balance changes and their audit records happen inside a single
+  `prisma.$transaction` — never a check-then-act sequence across awaits.
+- Money-moving POSTs accept an idempotency key (`Idempotency-Key` header or
+  `idempotencyKey` body field) and dedupe retries — see `lib/idempotency.ts`
+  where present and the `Transaction.idempotencyKey` pattern in
+  `app/api/withdrawals`.
+- Every money movement writes an audit event (`lib/audit.ts` /
+  `WithdrawalLedgerAudit`) inside the same transaction.
+- Known exception: `app/api/withdrawals/route.ts` (~380 lines) still carries
+  inline money logic and is tracked for refactoring into `lib/` services —
+  do not copy its structure into new routes.
 
 ### 5. Commit Your Changes
 
@@ -130,6 +152,7 @@ All new and existing unit/integration tests must reside within one of these path
 - [ ] Changes have been tested locally
 - [ ] No console errors or warnings
 - [ ] Documentation updated if needed
+- [ ] Money-moving changes follow the money path rules (lib service functions, DB transaction, idempotency, audit logging) and include tests for the happy path and key failure modes
 - [ ] Commit messages are clear and descriptive
 
 ### PR Description Template
@@ -216,7 +239,7 @@ We follow a **"less code = less bugs"** philosophy. Key principles:
 
 2. **Keep Files Small**
    - Components: Max 50 lines
-   - API routes: Max 40 lines
+   - API routes: Max 40 lines (money-moving routes exempt — see "Money path rules" above)
    - If longer, consider splitting
 
 3. **No Over-Engineering**

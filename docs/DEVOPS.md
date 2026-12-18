@@ -15,7 +15,8 @@
 7. [Monitoring & Observability](#7-monitoring--observability)
 8. [Disaster Recovery](#8-disaster-recovery)
 9. [Inbound Webhooks](WEBHOOKS_INBOUND.md) (signatures, secrets and replay windows)
-10. [Cost Optimization](#9-cost-optimization)
+10. [Operations Runbook](RUNBOOK.md) (low funding balance, stuck withdrawals, webhook failures, key rotation)
+11. [Cost Optimization](#9-cost-optimization)
 
 ---
 
@@ -672,6 +673,10 @@ export async function getExchangeRate() {
 ---
 
 ## 7. Monitoring & Observability
+
+> **On-call?** Step-by-step incident guides (low funding balance, stuck
+> withdrawals, webhook failures, key rotation) live in
+> [docs/RUNBOOK.md](RUNBOOK.md).
 
 ### Log Redaction
 
